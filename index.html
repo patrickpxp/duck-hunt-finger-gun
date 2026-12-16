@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Finger-Gun Tracker — Duck Hunt Prototype</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <!-- Fullscreen tracking arena -->
+    <canvas id="arenaCanvas"></canvas>
+
+    <!-- Hidden raw webcam element (rendered mirrored into PiP canvas) -->
+    <video id="webcam" playsinline muted class="sr-only"></video>
+
+    <!-- Start / Permission Overlay -->
+    <div id="startOverlay" class="overlay">
+      <div class="start-card">
+        <div class="eyebrow">PROTOTYPE · RELIABILITY TESTBED</div>
+        <h1>Finger-Gun Pointer</h1>
+        <p class="subtitle">
+          Point at the screen with a finger gun to move the red laser dot.
+          Drop your thumb like a hammer to test trigger accuracy and anti-flinch compensation.
+        </p>
+        <ul class="tips">
+          <li><strong>Tracking:</strong> MediaPipe Hand Landmarker (WebGL2 GPU, local in-browser)</li>
+          <li><strong>Smoothing:</strong> Adaptive One-Euro Filter (steady hold, snappy flicks)</li>
+          <li><strong>Anti-Flinch:</strong> Rolling lookback latches pre-recoil aim on shot</li>
+        </ul>
+        <button id="startBtn" class="primary-btn">Enable Webcam & Start</button>
+        <div id="startStatus" class="start-status">Runs 100% locally in your browser — no video leaves your device.</div>
+      </div>
+    </div>
+
+    <!-- Top-right quick buttons -->
+    <div class="top-actions">
+      <button id="toggleHudBtn" class="ghost-btn">Hide Controls (H)</button>
+      <button id="pipSizeBtn" class="ghost-btn">Camera: Large (V)</button>
+      <button id="togglePipBtn" class="ghost-btn">Hide Camera (C)</button>
+    </div>
+
+    <!-- Top-left compact HUD & tuning controls -->
+    <aside id="hudPanel" class="hud-panel">
+      <div class="hud-header">
+        <span id="statusBadge" class="badge badge-idle">WAITING</span>
+        <span class="hud-title">Finger-Gun HUD</span>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat">
+          <span class="stat-label">Track FPS</span>
+          <span id="statFps" class="stat-value">—</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Inference</span>
+          <span id="statLatency" class="stat-value">—</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Runtime</span>
+          <span id="statDelegate" class="stat-value">—</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Shot Jerk</span>
+          <span id="statJerk" class="stat-value">—</span>
+        </div>
+      </div>
+
+      <!-- Live Thumb Hammer Trigger Meter -->
+      <div class="meter-block">
+        <div class="meter-header">
+          <span>Thumb Trigger</span>
+          <span>
+            <strong id="triggerStateLabel">DISARMED</strong> ·
+            <span id="thumbMeterValue">—</span>
+          </span>
+        </div>
+        <div class="meter-track">
+          <div id="thumbMeterFill" class="meter-fill"></div>
+          <div id="thumbFireMarker" class="meter-marker marker-fire" title="Fire threshold"></div>
+          <div id="thumbRearmMarker" class="meter-marker marker-rearm" title="Re-arm threshold"></div>
+        </div>
+        <div class="meter-legend">
+          <span>← Fire (thumb down)</span>
+          <span>Armed (thumb up) →</span>
+        </div>
+      </div>
+
+      <div class="controls">
+        <label
+          class="control-row has-tip"
+          data-tip-title="Aim Mode"
+          data-tip="Changes how your finger steers the red dot. Hybrid blends fingertip and knuckle for steady aiming; Index Tip tracks just your fingertip; Barrel Lead tilts aim as you angle your finger."
+        >
+          <span class="label-with-tip">Aim Mode <span class="tip-badge">?</span></span>
+          <select id="aimMode">
+            <option value="hybrid" selected>Hybrid (Tip + PIP)</option>
+            <option value="tip">Index Tip Direct</option>
+            <option value="barrel">Barrel Lead (MCP→Tip)</option>
+          </select>
+        </label>
+
+        <label
+          class="control-row has-tip"
+          data-tip-title="Pose Gate"
+          data-tip="How strict your hand shape needs to be before the red dot appears. Strict requires your other fingers curled; Relaxed is forgiving; Always Track follows your index finger in any hand pose."
+        >
+          <span class="label-with-tip">Pose Gate <span class="tip-badge">?</span></span>
+          <select id="poseGate">
+            <option value="relaxed" selected>Relaxed Finger Gun</option>
+            <option value="strict">Strict Finger Gun</option>
+            <option value="always">Always Track Index</option>
+          </select>
+        </label>
+
+        <label
+          class="slider-row has-tip"
+          data-tip-title="Screen Reach (Active-Box Margin)"
+          data-tip="Controls how far you need to move your hand to reach the edges of the screen. Slide right = smaller hand moves reach every corner (more sensitive). Slide left = wider, steadier arm movements."
+        >
+          <div class="slider-header">
+            <span class="label-with-tip">Active-Box Margin (Reach) <span class="tip-badge">?</span></span>
+            <span id="activeMarginVal">18%</span>
+          </div>
+          <input id="activeMargin" type="range" min="0" max="0.34" step="0.01" value="0.18" />
+        </label>
+
+        <label
+          class="slider-row has-tip"
+          data-tip-title="Hold Smoothness"
+          data-tip="Steadies the red dot when you hold your hand still. Slide left = calmer, less shaky dot. Slide right = more raw, unfiltered motion."
+        >
+          <div class="slider-header">
+            <span class="label-with-tip">Hold Smoothness (1€ minCutoff) <span class="tip-badge">?</span></span>
+            <span id="minCutoffVal">1.20</span>
+          </div>
+          <input id="minCutoff" type="range" min="0.2" max="4.0" step="0.05" value="1.20" />
+        </label>
+
+        <label
+          class="slider-row has-tip"
+          data-tip-title="Flick Snappiness"
+          data-tip="Controls how fast the red dot keeps up when you whip your hand quickly. Slide right = snappier with less lag on fast moves. Slide left = smoother, heavier feel."
+        >
+          <div class="slider-header">
+            <span class="label-with-tip">Flick Snappiness (1€ beta) <span class="tip-badge">?</span></span>
+            <span id="betaVal">15.0</span>
+          </div>
+          <input id="beta" type="range" min="0" max="40" step="1" value="15" />
+        </label>
+
+        <label
+          class="slider-row has-tip"
+          data-tip-title="Thumb Fire Threshold"
+          data-tip="Controls how far down you need to drop your thumb to fire. Slide right = hair trigger (fires with a small thumb dip). Slide left = you must press your thumb closer to your index finger."
+        >
+          <div class="slider-header">
+            <span class="label-with-tip">Thumb Fire Threshold <span class="tip-badge">?</span></span>
+            <span id="fireThresholdVal">0.50</span>
+          </div>
+          <input id="fireThreshold" type="range" min="0.28" max="0.80" step="0.02" value="0.50" />
+        </label>
+
+        <label
+          class="slider-row has-tip"
+          data-tip-title="Anti-Flinch Lookback"
+          data-tip="Stops your shot from jerking off-target when your thumb drops. Slide right = counts where you were aiming a split second earlier, before your hand twitched. Set to 0 ms to turn it off."
+        >
+          <div class="slider-header">
+            <span class="label-with-tip">Anti-Flinch Lookback <span class="tip-badge">?</span></span>
+            <span id="lookbackMsVal">90 ms</span>
+          </div>
+          <input id="lookbackMs" type="range" min="0" max="160" step="10" value="90" />
+        </label>
+
+        <div class="toggles">
+          <label class="checkbox-row">
+            <input id="enableTrigger" type="checkbox" checked />
+            <span>Thumb-Drop Fire</span>
+          </label>
+          <label class="checkbox-row">
+            <input id="enableSound" type="checkbox" checked />
+            <span>Click Sound</span>
+          </label>
+          <label class="checkbox-row">
+            <input id="showGhost" type="checkbox" />
+            <span>Raw Ghost Dot</span>
+          </label>
+          <label class="checkbox-row">
+            <input id="showTrail" type="checkbox" checked />
+            <span>Laser Trail</span>
+          </label>
+        </div>
+
+        <button id="clearShotsBtn" class="secondary-btn">Clear Shot Markers (R)</button>
+      </div>
+    </aside>
+
+    <!-- Bottom-right mirrored webcam PiP with skeleton + active box -->
+    <div id="pipContainer" class="pip-container">
+      <canvas id="pipCanvas"></canvas>
+      <div class="pip-label">Mirrored Camera · Dashed = Full Screen Active Zone</div>
+    </div>
+
+    <!-- Floating plain-English tooltip for HUD controls -->
+    <div id="hudTooltip" class="hud-tooltip" role="tooltip" aria-hidden="true"></div>
+
+    <script type="module" src="./src/app.js"></script>
+  </body>
+</html>
